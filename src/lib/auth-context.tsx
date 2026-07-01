@@ -1,89 +1,108 @@
-"use client";
+"use client"
 
-import type React from "react";
-import { createContext, useContext, useEffect, useState } from "react";
-import { IUser, ICreateUser } from "@/infra/interfaces/user.interface";
-import { ILogin } from "@/infra/interfaces/auth.interface";
-import { authService } from "@/infra/services/auth.service";
+import type React from "react"
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+} from "react"
+import { AUTH_COOKIE, AUTH_STORAGE } from "@/lib/auth-constants"
+import { isAuthEnabled } from "@/config/runtime"
 
-interface AuthContextType {
-	user: IUser | null;
-	token: string | null;
-	login: (credentials: ILogin) => Promise<void>;
-	register: (userData: ICreateUser) => Promise<void>;
-	logout: () => void;
-	loading: boolean;
+export interface AuthSession {
+  email: string
+  name: string
+  token: string
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+interface AuthContextType {
+  user: AuthSession | null
+  loading: boolean
+  login: (session: { email: string; name?: string }) => void
+  logout: () => void
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined)
+
+function setCookie(value: string) {
+  document.cookie = `${AUTH_COOKIE}=${value}; path=/; max-age=86400`
+}
+
+function clearCookie() {
+  document.cookie = `${AUTH_COOKIE}=; path=/; max-age=0`
+}
+
+function readStoredSession(): AuthSession | null {
+  if (typeof window === "undefined") {
+    return null
+  }
+
+  const raw = window.localStorage.getItem(AUTH_STORAGE)
+  if (!raw) {
+    return null
+  }
+
+  try {
+    return JSON.parse(raw) as AuthSession
+  } catch {
+    return null
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-	const [user, setUser] = useState<IUser | null>(null);
-	const [token, setToken] = useState<string | null>(null);
-	const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<AuthSession | null>(null)
+  const [loading, setLoading] = useState(true)
 
-	useEffect(() => {
-		// Check for stored auth data on mount
-		const storedToken = localStorage.getItem("auth_token");
-		const storedUser = localStorage.getItem("auth_user");
+  useEffect(() => {
+    if (!isAuthEnabled()) {
+      setLoading(false)
+      return
+    }
 
-		if (storedToken && storedUser) {
-			setToken(storedToken);
-			setUser(JSON.parse(storedUser));
-		}
+    setUser(readStoredSession())
+    setLoading(false)
+  }, [])
 
-		setLoading(false);
-	}, []);
+  const login = ({ email, name }: { email: string; name?: string }) => {
+    if (!isAuthEnabled()) {
+      return
+    }
 
-	const login = async (credentials: ILogin) => {
-		try {
-			const response = await authService.login(credentials);
-			const { access_token, user } = response.data;
-			setToken(access_token);
-			setUser(user);
+    const session: AuthSession = {
+      email,
+      name: name?.trim() || "Operator",
+      token: "fake-jwt-token",
+    }
 
-			localStorage.setItem("auth_token", access_token);
-			localStorage.setItem("auth_user", JSON.stringify(user));
-		} catch (error) {
-			throw error;
-		}
-	};
+    setCookie(session.token)
+    window.localStorage.setItem(AUTH_STORAGE, JSON.stringify(session))
+    setUser(session)
+  }
 
-	const register = async (userData: ICreateUser) => {
-		try {
-			const response = await authService.register(userData);
-			const { access_token, user } = response.data;
-			setToken(token);
-			setUser(user);
+  const logout = () => {
+    if (!isAuthEnabled()) {
+      window.location.href = "/dashboard"
+      return
+    }
 
-			localStorage.setItem("auth_token", access_token);
-			localStorage.setItem("auth_user", JSON.stringify(user));
-		} catch (error) {
-			throw error;
-		}
-	};
+    clearCookie()
+    window.localStorage.removeItem(AUTH_STORAGE)
+    setUser(null)
+    window.location.href = "/login"
+  }
 
-	const logout = () => {
-		setToken(null);
-		setUser(null);
-		localStorage.removeItem("auth_token");
-		localStorage.removeItem("auth_user");
-		window.location.href = "/"; // Redirect to login
-	};
-
-	return (
-		<AuthContext.Provider
-			value={{ user, token, login, register, logout, loading }}
-		>
-			{children}
-		</AuthContext.Provider>
-	);
+  return (
+    <AuthContext.Provider value={{ user, loading, login, logout }}>
+      {children}
+    </AuthContext.Provider>
+  )
 }
 
 export function useAuth() {
-	const context = useContext(AuthContext);
-	if (context === undefined) {
-		throw new Error("useAuth must be used within an AuthProvider");
-	}
-	return context;
+  const context = useContext(AuthContext)
+  if (!context) {
+    throw new Error("useAuth must be used within AuthProvider")
+  }
+  return context
 }
